@@ -15,6 +15,7 @@
       <a class="btn btn-primary btn-lg" href="{{ url_for('web.measure') }}">进入核尺页（量尺员）</a>
       <a class="btn btn-success btn-lg" href="{{ url_for('web.wood') }}">木工查尺</a>
       <a class="btn btn-ghost btn-lg" href="{{ url_for('web.orders') }}">查看领用单</a>
+      <a class="btn btn-amber btn-lg" href="{{ url_for('web.cutting') }}">合批下料</a>
     </div>
   </div>
 </section>
@@ -31,6 +32,12 @@
   </a>
   <a class="stat card" href="{{ url_for('web.orders') }}">
     <span class="stat-num">{{ stats.order_count }}</span><span class="stat-label">领用单</span>
+  </a>
+  <a class="stat card" href="{{ url_for('web.orders') }}">
+    <span class="stat-num amber">{{ stats.pending_pieces }}</span><span class="stat-label">待排件数</span>
+  </a>
+  <a class="stat card" href="{{ url_for('web.cutting_batches') }}">
+    <span class="stat-num green">{{ stats.batch_count }}</span><span class="stat-label">已确认排料批</span>
   </a>
   <a class="stat card" href="{{ url_for('web.measure') }}">
     <span class="stat-num red">{{ stats.conflict_count }}</span><span class="stat-label">冲突退回版本（留痕）</span>
@@ -96,6 +103,7 @@
     <li><strong>冲突整笔退回</strong><span>负环检出互不相容的一组读数编号，整笔不发布，修正后重新校核。</span></li>
     <li><strong>发布现行区间</strong><span>新版本发布后成为木工唯一可见的现行区间；旧版归档可查。</span></li>
     <li><strong>木工查尺开单</strong><span>按板号查现行区间并开领用单，订单固化快照；换版后原尺寸仍可查。</span></li>
+    <li><strong>合批下料入账</strong><span>多张领用单合并排料：坯长取尺寸上限向上取整、每件扣一道锯缝，给出用料最少的逐根排法；工长确认后排料表与各单待排扣减一起入账，重复确认只记一批。</span></li>
   </ol>
 </section>
 {% endblock %}

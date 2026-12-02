@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "macros.html" import mm %}
+{% block title %}已确认排料表{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>已确认排料表 <span class="title-sub">入账后永久保存，重启仍可查</span></h1>
+    <p class="lead">每一批都记录了原料参数、逐根排法与各单待排扣减明细。</p>
+  </div>
+  <a class="btn btn-primary btn-lg" href="{{ url_for('web.cutting') }}">＋ 新的合批下料</a>
+</div>
+
+<div class="card table-wrap">
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>排料批号</th><th>原料长度 (mm)</th><th>锯缝 (mm)</th><th>用料根数</th>
+        <th>总件数</th><th>确认工长</th><th>入账时间</th><th></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for b in batches %}
+      <tr>
+        <td class="mono"><a class="link" href="{{ url_for('web.cutting_batch_detail', batch_id=b.id) }}">{{ b.batch_no }}</a></td>
+        <td class="interval">{{ mm(b.stock_len_mm) }}</td>
+        <td>{{ mm(b.kerf_mm) }}</td>
+        <td>{{ b.stocks_used }} / {{ b.stock_count }} 根</td>
+        <td>{{ b.total_pieces }} 件</td>
+        <td>{{ b.confirmer or '—' }}</td>
+        <td class="nowrap">{{ b.created_at }}</td>
+        <td><a class="btn btn-sm btn-ghost" href="{{ url_for('web.cutting_batch_detail', batch_id=b.id) }}">排料表</a></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="8" class="empty-row">还没有已确认的排料批。<a href="{{ url_for('web.cutting') }}">去合批下料</a></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -97,9 +97,62 @@ CREATE TABLE IF NOT EXISTS orders (
     start_point      TEXT NOT NULL DEFAULT '',
     end_point        TEXT NOT NULL DEFAULT '',
     qty              INTEGER NOT NULL DEFAULT 1 CHECK (qty > 0),
+    scheduled_qty    INTEGER NOT NULL DEFAULT 0,
+                     -- 已排件数：合批下料确认入账时扣减待排（qty - scheduled_qty）
     maker            TEXT NOT NULL DEFAULT '',
     note             TEXT NOT NULL DEFAULT '',
     created_at       TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- 合批下料：试算方案（确认前的排料结果，token 为幂等键）
+CREATE TABLE IF NOT EXISTS cut_previews (
+    token        TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- 合批下料：已确认排料批（入账后永久保留，重启可查）
+CREATE TABLE IF NOT EXISTS cut_batches (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_no      TEXT NOT NULL UNIQUE,
+    preview_token TEXT NOT NULL UNIQUE,
+                  -- 同一试算方案重复确认只记一批（幂等键）
+    stock_len_mm  REAL NOT NULL,
+    stock_count   INTEGER NOT NULL,
+    kerf_mm       REAL NOT NULL,
+    stocks_used   INTEGER NOT NULL,
+    total_pieces  INTEGER NOT NULL,
+    confirmer     TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- 排料批 -> 各领用单扣减明细
+CREATE TABLE IF NOT EXISTS cut_batch_orders (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id     INTEGER NOT NULL REFERENCES cut_batches(id) ON DELETE CASCADE,
+    order_id     INTEGER NOT NULL REFERENCES orders(id),
+    order_no     TEXT NOT NULL,
+    blank_len_mm INTEGER NOT NULL,
+    qty          INTEGER NOT NULL CHECK (qty > 0)
+);
+
+-- 排料批 -> 逐根原料
+CREATE TABLE IF NOT EXISTS cut_batch_stocks (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id     INTEGER NOT NULL REFERENCES cut_batches(id) ON DELETE CASCADE,
+    stock_seq    INTEGER NOT NULL,
+    used_mm      REAL NOT NULL,
+    remainder_mm REAL NOT NULL
+);
+
+-- 逐根原料 -> 每件下料明细
+CREATE TABLE IF NOT EXISTS cut_batch_pieces (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    stock_id     INTEGER NOT NULL REFERENCES cut_batch_stocks(id) ON DELETE CASCADE,
+    seq          INTEGER NOT NULL,
+    order_id     INTEGER NOT NULL REFERENCES orders(id),
+    order_no     TEXT NOT NULL,
+    blank_len_mm INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -112,6 +165,9 @@ CREATE INDEX IF NOT EXISTS idx_readings_version ON readings(version_id, seq);
 CREATE INDEX IF NOT EXISTS idx_boards_version ON boards(version_id, seq);
 CREATE INDEX IF NOT EXISTS idx_results_board ON board_results(board_no, published_at);
 CREATE INDEX IF NOT EXISTS idx_orders_board ON orders(board_no, created_at);
+CREATE INDEX IF NOT EXISTS idx_cut_orders_batch ON cut_batch_orders(batch_id);
+CREATE INDEX IF NOT EXISTS idx_cut_stocks_batch ON cut_batch_stocks(batch_id, stock_seq);
+CREATE INDEX IF NOT EXISTS idx_cut_pieces_stock ON cut_batch_pieces(stock_id, seq);
 """
 
 
@@ -139,6 +195,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(board_results)")}
     if "allowed_width_mm" not in cols:
         conn.execute("ALTER TABLE board_results ADD COLUMN allowed_width_mm REAL")
+    order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)")}
+    if "scheduled_qty" not in order_cols:
+        conn.execute(
+            "ALTER TABLE orders ADD COLUMN scheduled_qty INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def init_db(db_path: str, seed: bool = True) -> sqlite3.Connection:

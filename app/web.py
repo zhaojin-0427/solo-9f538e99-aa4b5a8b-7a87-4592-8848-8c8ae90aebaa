@@ -24,10 +24,14 @@ from .engine import (
     parse_inputs,
 )
 from .store import (
+    CutValidationError,
+    confirm_cut_preview,
+    create_cut_preview,
     create_order,
     create_revision,
     create_sheet,
     dashboard_stats,
+    get_cut_batch_detail,
     get_order,
     get_order_by_no,
     get_report,
@@ -36,6 +40,8 @@ from .store import (
     get_version_rows,
     list_board_history,
     list_current_boards,
+    list_cut_batches,
+    list_cuttable_orders,
     list_orders,
     list_orders_for_board,
     list_sheets,
@@ -397,6 +403,186 @@ def api_order_detail(order_id: int):
     if order is None:
         return jsonify(ok=False, error="领用单不存在"), 404
     return jsonify(ok=True, order=dict(order))
+
+
+# ---------------------------------------------------------------------------
+# 合批下料
+# ---------------------------------------------------------------------------
+
+@bp.get("/cutting")
+def cutting():
+    db = get_db()
+    return render_template(
+        "cutting.html",
+        orders=list_cuttable_orders(db),
+        errors=None,
+        form={},
+    )
+
+
+def _render_cutting_form(errors: list[str], form) -> tuple:
+    db = get_db()
+    return render_template(
+        "cutting.html",
+        orders=list_cuttable_orders(db),
+        errors=errors,
+        form=form,
+    ), 400
+
+
+def _form_cut_items() -> list[dict]:
+    """从表单 qty_<order_id> 字段解析本批各单件数。"""
+    items: list[dict] = []
+    for key in request.form:
+        if not key.startswith("qty_"):
+            continue
+        raw = request.form.get(key, "").strip()
+        if not raw:
+            continue
+        try:
+            oid = int(key[len("qty_"):])
+        except ValueError:
+            continue
+        items.append({"order_id": oid, "qty": raw})
+    return items
+
+
+@bp.post("/cutting/preview")
+def cutting_preview():
+    db = get_db()
+    try:
+        result = create_cut_preview(
+            db,
+            _form_cut_items(),
+            request.form.get("stock_len_mm", ""),
+            request.form.get("stock_count", ""),
+            request.form.get("kerf_mm", ""),
+        )
+    except CutValidationError as exc:
+        return _render_cutting_form(exc.errors, request.form)
+
+    if not result["ok"]:
+        # 缺料：不生成方案，直接提示。
+        return render_template(
+            "cutting_preview.html",
+            plan=None,
+            reason=result["reason"],
+            items=result["items"],
+            params=result["params"],
+            token=None,
+        )
+    return render_template(
+        "cutting_preview.html",
+        plan=result["plan"],
+        reason=None,
+        items=result["items"],
+        params=result["params"],
+        token=result["token"],
+    )
+
+
+@bp.post("/cutting/confirm")
+def cutting_confirm():
+    db = get_db()
+    token = request.form.get("token", "")
+    confirmer = request.form.get("confirmer", "").strip()
+    try:
+        result = confirm_cut_preview(db, token, confirmer)
+    except LookupError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("web.cutting"))
+
+    if not result["confirmed"]:
+        # 另一批先确认导致余量不足：整批退回并列出单号与待排件数。
+        return render_template(
+            "cutting_conflict.html",
+            shortages=result["shortages"],
+        ), 409
+
+    if result["idempotent"]:
+        flash(f"排料批 {result['batch_no']} 此前已入账，本次重复确认未重复扣减。", "ok")
+    else:
+        flash(
+            f"排料批 {result['batch_no']} 已入账：排料表已保存，各单待排件数已同步扣减。",
+            "ok",
+        )
+    return redirect(url_for("web.cutting_batch_detail", batch_id=result["batch_id"]))
+
+
+@bp.get("/cutting/batches")
+def cutting_batches():
+    return render_template(
+        "cutting_batches.html", batches=list_cut_batches(get_db())
+    )
+
+
+@bp.get("/cutting/batches/<int:batch_id>")
+def cutting_batch_detail(batch_id: int):
+    detail = get_cut_batch_detail(get_db(), batch_id)
+    if detail is None:
+        return _render_not_found("排料批不存在")
+    return render_template("cutting_batch_detail.html", **detail)
+
+
+@bp.post("/api/cutting/preview")
+def api_cutting_preview():
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = create_cut_preview(
+            get_db(),
+            payload.get("items") or [],
+            payload.get("stock_len_mm"),
+            payload.get("stock_count"),
+            payload.get("kerf_mm"),
+        )
+    except CutValidationError as exc:
+        return jsonify(ok=False, errors=exc.errors), 400
+    if not result["ok"]:
+        return jsonify(ok=False, reason=result["reason"], detail=result["detail"])
+    return jsonify(
+        ok=True,
+        token=result["token"],
+        plan=result["plan"],
+        items=result["items"],
+    )
+
+
+@bp.post("/api/cutting/confirm")
+def api_cutting_confirm():
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = confirm_cut_preview(
+            get_db(), payload.get("token", ""), payload.get("confirmer", "")
+        )
+    except LookupError as exc:
+        return jsonify(ok=False, error=str(exc)), 404
+    if not result["confirmed"]:
+        return (
+            jsonify(ok=False, error="余量不足，整批退回", shortages=result["shortages"]),
+            409,
+        )
+    return jsonify(ok=True, **result)
+
+
+@bp.get("/api/cutting/batches")
+def api_cutting_batches():
+    return jsonify(ok=True, batches=[dict(b) for b in list_cut_batches(get_db())])
+
+
+@bp.get("/api/cutting/batches/<int:batch_id>")
+def api_cutting_batch_detail(batch_id: int):
+    detail = get_cut_batch_detail(get_db(), batch_id)
+    if detail is None:
+        return jsonify(ok=False, error="排料批不存在"), 404
+    return jsonify(
+        ok=True,
+        batch=dict(detail["batch"]),
+        items=[dict(i) for i in detail["items"]],
+        stocks=[
+            {**dict(s["stock"]), "pieces": [dict(p) for p in s["pieces"]]}
+            for s in detail["stocks"]
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------

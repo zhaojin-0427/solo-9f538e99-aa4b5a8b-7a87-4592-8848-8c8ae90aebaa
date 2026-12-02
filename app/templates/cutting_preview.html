@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% from "macros.html" import mm %}
+{% block title %}合批试算 · 排料方案{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="{{ url_for('web.cutting') }}">合批下料</a> / <span>试算排法</span></p>
+
+{% if plan is none %}
+<section class="card">
+  <h1>缺料，本批排不下</h1>
+  <div class="banner banner-danger"><strong>{{ reason }}</strong></div>
+  <dl class="detail-list">
+    <div><dt>原料长度</dt><dd>{{ mm(params.stock_len_mm) }} mm</dd></div>
+    <div><dt>可用根数</dt><dd>{{ params.stock_count }} 根</dd></div>
+    <div><dt>锯缝</dt><dd>{{ mm(params.kerf_mm) }} mm</dd></div>
+    <div><dt>本批件数</dt><dd>{{ items | sum(attribute='qty') }} 件</dd></div>
+  </dl>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{{ url_for('web.cutting') }}">返回调整件数或原料</a>
+  </div>
+</section>
+{% else %}
+<section class="card">
+  <div class="card-head">
+    <h1>排料方案（用料最少）</h1>
+    <span class="badge badge-ok">可切齐 · 用 {{ plan.stocks_used }} / {{ params.stock_count }} 根</span>
+  </div>
+  <dl class="detail-list">
+    <div><dt>原料长度</dt><dd>{{ mm(params.stock_len_mm) }} mm</dd></div>
+    <div><dt>锯缝</dt><dd>{{ mm(params.kerf_mm) }} mm（每切一件扣一道）</dd></div>
+    <div><dt>本批总件数</dt><dd>{{ plan.total_pieces }} 件</dd></div>
+    <div><dt>用料根数</dt><dd><strong>{{ plan.stocks_used }}</strong> 根（可用 {{ params.stock_count }} 根）</dd></div>
+  </dl>
+</section>
+
+<section class="card table-wrap">
+  <h2>逐根排法</h2>
+  <table class="grid">
+    <thead>
+      <tr><th>根次</th><th>要切的单号与坯长</th><th>已用 (mm)</th><th>剩余长度 (mm)</th></tr>
+    </thead>
+    <tbody>
+    {% for s in plan.stocks %}
+      <tr>
+        <td class="mono"><strong>第 {{ s.seq }} 根</strong></td>
+        <td>
+          <div class="piece-lines">
+          {% for p in s.pieces %}
+            <span class="piece-chip mono">{{ p.order_no }} · 坯长 {{ p.blank_len_mm }} mm</span>
+          {% endfor %}
+          </div>
+        </td>
+        <td class="interval">{{ mm(s.used_mm) }}</td>
+        <td class="interval"><strong>{{ mm(s.remainder_mm) }}</strong></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card table-wrap">
+  <h2>确认后各单待排扣减</h2>
+  <table class="grid">
+    <thead>
+      <tr><th>领用单号</th><th>坯长 (mm)</th><th>本批件数</th><th>当前待排</th><th>确认后待排</th></tr>
+    </thead>
+    <tbody>
+    {% for it in items %}
+      <tr>
+        <td class="mono">{{ it.order_no }}</td>
+        <td class="mono">{{ it.blank_len_mm }}</td>
+        <td>{{ it.qty }}</td>
+        <td>{{ it.pending }}</td>
+        <td><strong>{{ it.pending - it.qty }}</strong></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card action-bar">
+  <form method="post" action="{{ url_for('web.cutting_confirm') }}" class="inline-form">
+    <input type="hidden" name="token" value="{{ token }}">
+    <label class="field" style="margin:0; min-width:200px;">
+      <span>确认工长</span>
+      <input name="confirmer" placeholder="如 赵工长" autocomplete="off">
+    </label>
+    <button class="btn btn-success btn-lg" type="submit">工长确认：排料表与扣减一起入账</button>
+    <a class="btn btn-ghost" href="{{ url_for('web.cutting') }}">返回重选</a>
+  </form>
+  <p class="muted small" style="margin-top:10px;">
+    确认后排料表永久保存（重启可查），各单待排件数同步扣减；同一方案重复确认只记一批；
+    若确认时另一批已先扣减导致余量不足，本批将整批退回。
+  </p>
+</section>
+{% endif %}
+{% endblock %}

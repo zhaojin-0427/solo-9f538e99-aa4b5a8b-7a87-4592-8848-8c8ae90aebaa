@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% from "macros.html" import mm %}
+{% block title %}合批下料{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>合批下料 <span class="title-sub">多张领用单合在一起下料，单批最多 12 件</span></h1>
+    <p class="lead">在下方各单「本批件数」中填写要切的数量（留空表示本批不切），再填同规格原料的
+      <strong>长度、可用根数、锯缝</strong>。坯长取领用单尺寸上限<strong>向上取整到毫米</strong>，
+      每切一件扣一道锯缝；系统给出<strong>能切齐且用料根数最少</strong>的排法，排不下会提示缺料。</p>
+  </div>
+  <a class="btn btn-ghost btn-lg" href="{{ url_for('web.cutting_batches') }}">已确认排料表 →</a>
+</div>
+
+{% if errors %}
+<div class="banner banner-danger">
+  <strong>本批填写有误，请修正：</strong>
+  <ul class="error-list">
+    {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<form method="post" action="{{ url_for('web.cutting_preview') }}">
+  <section class="card table-wrap">
+    <div class="card-head"><h2>① 选单并填本批各单要切的数量</h2>
+      <span class="muted small">各单待排件数如下，本批合计最多 12 件</span></div>
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>领用单号</th><th>板号</th><th>尺寸上限 (mm)</th><th>坯长 (mm)</th>
+          <th>领用数</th><th>已排</th><th>待排</th><th>本批件数</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for o in orders %}
+        <tr>
+          <td class="mono"><a class="link" href="{{ url_for('web.order_detail', order_id=o.id) }}">{{ o.order_no }}</a></td>
+          <td class="board-no">{{ o.board_no }}</td>
+          <td class="interval-cell">{{ mm(o.snapshot_high_mm) }}</td>
+          <td class="mono"><strong>{{ o.blank_len_mm }}</strong></td>
+          <td>{{ o.qty }}</td>
+          <td>{{ o.scheduled_qty }}</td>
+          <td><span class="badge {{ 'badge-ok' if o.pending > 0 else 'badge-muted' }}">{{ o.pending }} 件</span></td>
+          <td class="qty-cell">
+            <input type="number" name="qty_{{ o.id }}" min="0" max="{{ o.pending }}" step="1"
+                   value="{{ form.get('qty_' ~ o.id, '') }}" placeholder="0" aria-label="本批件数">
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="8" class="empty-row">当前没有待排件的领用单。可先到
+          <a href="{{ url_for('web.order_new') }}">新开领用单</a>。</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>② 同规格原料参数</h2>
+    <div class="form-row-3">
+      <label class="field">
+        <span>原料长度 (mm) <em>*</em></span>
+        <input name="stock_len_mm" type="number" min="1" step="any" required
+               value="{{ form.get('stock_len_mm', '6000') }}" placeholder="如 6000">
+      </label>
+      <label class="field">
+        <span>可用根数 <em>*</em></span>
+        <input name="stock_count" type="number" min="1" step="1" required
+               value="{{ form.get('stock_count', '') }}" placeholder="如 3">
+      </label>
+      <label class="field">
+        <span>锯缝 (mm) <em>*</em></span>
+        <input name="kerf_mm" type="number" min="0" step="any" required
+               value="{{ form.get('kerf_mm', '3') }}" placeholder="如 3">
+      </label>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary btn-lg" type="submit">试算排法</button>
+      <a class="btn btn-ghost" href="{{ url_for('web.orders') }}">返回领用单列表</a>
+    </div>
+  </section>
+</form>
+{% endblock %}

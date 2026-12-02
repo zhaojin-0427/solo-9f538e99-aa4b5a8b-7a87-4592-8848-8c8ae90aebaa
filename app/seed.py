@@ -3,7 +3,8 @@
 通过引擎真实求解后写入校核报告与合格区间，保证页面上看到的数字与
 ``engine.analyze`` 的结果完全一致。数据场景：
 
-1. HC-DEMO-01 健康主单：v1 已发布（木工现行），已有一张领用单快照 v1；
+1. HC-DEMO-01 健康主单：v1 已发布（木工现行），已有三张领用单快照 v1，
+   其中两张已合批切过一批（演示已确认排料表 PL-20261201-001）；
    v2 改单草稿已校核通过但尚未发布 —— 木工此时仍查 v1 区间。
 2. HC-DEMO-02 冲突退回单：三条读数构成负环，报告列出冲突读数编号。
 3. HC-DEMO-03 补测示例单：一块板读数链断开（无界），一块板误差过大（过宽）。
@@ -178,7 +179,7 @@ def seed_demo(conn: sqlite3.Connection) -> bool:
 
     # 已领单：快照 v1 的 B-101 区间。
     b101 = next(b for b in a1["boards"] if b["board_no"] == "B-101")
-    conn.execute(
+    o1 = conn.execute(
         """
         INSERT INTO orders (order_no, board_no, board_result_id, sheet_id, version_id,
                             version_no, snapshot_low_mm, snapshot_high_mm,
@@ -193,6 +194,70 @@ def seed_demo(conn: sqlite3.Connection) -> bool:
             "客厅柜体侧板（演示领用单，换版后仍查原尺寸）",
             "2026-12-01 10:05:00",
         ),
+    )
+    order1_id = o1.lastrowid
+
+    # 追加两张演示领用单（同按 v1 快照），供合批下料演示选单。
+    b102 = next(b for b in a1["boards"] if b["board_no"] == "B-102")
+    b103 = next(b for b in a1["boards"] if b["board_no"] == "B-103")
+    o2 = conn.execute(
+        """
+        INSERT INTO orders (order_no, board_no, board_result_id, sheet_id, version_id,
+                            version_no, snapshot_low_mm, snapshot_high_mm,
+                            snapshot_width_mm, allowed_width_mm, start_point,
+                            end_point, qty, maker, note, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            "LY-20261201-002", "B-102", r1_ids["B-102"], s1_id, v1, 1,
+            b102["low_mm"], b102["high_mm"], b102["width_mm"],
+            b102["allowed_width_mm"], "B", "D", 3, "张木工",
+            "餐桌面板（合批下料演示单）",
+            "2026-12-01 10:20:00",
+        ),
+    )
+    order2_id = o2.lastrowid
+    conn.execute(
+        """
+        INSERT INTO orders (order_no, board_no, board_result_id, sheet_id, version_id,
+                            version_no, snapshot_low_mm, snapshot_high_mm,
+                            snapshot_width_mm, allowed_width_mm, start_point,
+                            end_point, qty, maker, note, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            "LY-20261201-003", "B-103", r1_ids["B-103"], s1_id, v1, 1,
+            b103["low_mm"], b103["high_mm"], b103["width_mm"],
+            b103["allowed_width_mm"], "A", "E", 2, "王木工",
+            "书架侧板（合批下料演示单）",
+            "2026-12-01 10:25:00",
+        ),
+    )
+
+    # 一批已确认的演示排料批：LY-...-001 ×1 + LY-...-002 ×1，
+    # 原料 6000mm × 2 根、锯缝 3mm —— 演示「重启后仍可查已确认排料表」。
+    from .cutting import CutPiece, blank_len_of, solve_cutting
+    from .store import commit_cut_batch
+
+    demo_items = [
+        {"order_id": order1_id, "order_no": "LY-20261201-001", "qty": 1,
+         "blank_len_mm": blank_len_of(b101["high_mm"])},
+        {"order_id": order2_id, "order_no": "LY-20261201-002", "qty": 1,
+         "blank_len_mm": blank_len_of(b102["high_mm"])},
+    ]
+    demo_pieces = [
+        CutPiece(i["order_no"], i["blank_len_mm"]) for i in demo_items for _ in range(i["qty"])
+    ]
+    demo_plan = solve_cutting(demo_pieces, 6000.0, 2, 3.0)
+    assert demo_plan["ok"], f"演示排料批应可切齐: {json.dumps(demo_plan, ensure_ascii=False)}"
+    commit_cut_batch(
+        conn,
+        {"items": demo_items, "plan": demo_plan,
+         "stock_len_mm": 6000.0, "stock_count": 2, "kerf_mm": 3.0},
+        "seed-demo-batch-01",
+        "赵工长",
+        batch_no="PL-20261201-001",
+        created_at="2026-12-01 16:40:00",
     )
 
     # v2 改单草稿：修正 R05、收紧误差并补测 R07；已试算通过但尚未发布。

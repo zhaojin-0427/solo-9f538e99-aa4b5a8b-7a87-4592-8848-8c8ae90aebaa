@@ -62,6 +62,34 @@ class DemoDataTest(unittest.TestCase):
             "board_no": "NO-SUCH-BOARD", "qty": "1", "maker": "x"})
         self.assertEqual(resp.status_code, 400)
 
+    def test_seed_cutting_batch_and_pending(self):
+        # 演示库自带一批已确认排料批；对应领用单待排件数已扣减。
+        orders = {o["order_no"]: o for o in
+                  self.client.get("/api/orders").get_json()["orders"]}
+        o1 = orders["LY-20261201-001"]
+        self.assertEqual((o1["qty"], o1["scheduled_qty"]), (2, 1))
+        o2 = orders["LY-20261201-002"]
+        self.assertEqual((o2["qty"], o2["scheduled_qty"]), (3, 1))
+
+        batches = self.client.get("/api/cutting/batches").get_json()["batches"]
+        seed_batch = next(b for b in batches if b["batch_no"] == "PL-20261201-001")
+        self.assertEqual(seed_batch["stocks_used"], 2)
+        self.assertEqual(seed_batch["total_pieces"], 2)
+
+        detail = self.client.get(
+            f"/api/cutting/batches/{seed_batch['id']}").get_json()
+        self.assertEqual(len(detail["stocks"]), 2)
+        nos = sorted(it["order_no"] for it in detail["items"])
+        self.assertEqual(nos, ["LY-20261201-001", "LY-20261201-002"])
+
+        # 领用单页能看到待排件数列；排料表页面可打开。
+        orders_page = self.client.get("/orders").get_data(as_text=True)
+        self.assertIn("待排", orders_page)
+        page = self.client.get(f"/cutting/batches/{seed_batch['id']}")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("PL-20261201-001", page.get_data(as_text=True))
+        self.assertIn("剩余长度", page.get_data(as_text=True))
+
 
 class WorkflowTest(unittest.TestCase):
     @classmethod
@@ -258,6 +286,203 @@ class WorkflowTest(unittest.TestCase):
         resp = self.client.post(f"/api/versions/{vid}/save", json={
             "readings": readings, "boards": boards})
         self.assertEqual(resp.status_code, 409)
+
+
+class CuttingFlowTest(unittest.TestCase):
+    """合批下料端到端：试算 -> 确认入账 -> 幂等 -> 冲突退回 -> 重启可查。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.db = os.path.join(cls.tmp.name, "cutting.db")
+        cls.app = create_app(db_path=cls.db, seed=False)
+        cls.client = cls.app.test_client()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    _seq = 0
+
+    def setUp(self):
+        # 建一张核尺单并发布：T-1 现行区间 [2998, 3002]（坯长 3002）。
+        type(self)._seq += 1
+        board_no = f"T-{type(self)._seq}"
+        resp = self.client.post("/measure/sheets", data={
+            "sheet_code": f"HC-CUT-{type(self)._seq:02d}", "baseline_name": "合批测试线"})
+        vid = int(resp.headers["Location"].split("version_id=")[-1])
+        self.client.post(f"/api/versions/{vid}/save", json={
+            "readings": [
+                {"code": "R1", "point_a": "A", "point_b": "B", "direction": "AB",
+                 "value_mm": 1000, "error_mm": 1},
+                {"code": "R2", "point_a": "B", "point_b": "C", "direction": "AB",
+                 "value_mm": 2000, "error_mm": 1},
+            ],
+            "boards": [{"board_no": board_no, "start_point": "A", "end_point": "C",
+                        "allowed_width_mm": 10}],
+        })
+        self.assertEqual(
+            self.client.post(f"/api/versions/{vid}/publish", json={}).status_code, 200)
+        self.board_no = board_no
+        self.order_a = self._make_order(4)   # 待排 4
+        self.order_b = self._make_order(2)   # 待排 2
+
+    def _make_order(self, qty):
+        resp = self.client.post("/orders", data={
+            "board_no": self.board_no, "qty": str(qty), "maker": "测试木工"},
+            follow_redirects=False)
+        self.assertEqual(resp.status_code, 302)
+        return int(resp.headers["Location"].rstrip("/").split("/")[-1])
+
+    def _preview(self, items, stock_len=6100, count=2, kerf=4):
+        return self.client.post("/api/cutting/preview", json={
+            "items": items, "stock_len_mm": stock_len,
+            "stock_count": count, "kerf_mm": kerf})
+
+    def _pending(self, order_id):
+        o = self.client.get(f"/api/orders/{order_id}").get_json()["order"]
+        return o["qty"] - o["scheduled_qty"]
+
+    def test_preview_validation(self):
+        # 合计超 12 件（再开两张单凑够余量）
+        extra_c = self._make_order(4)
+        extra_d = self._make_order(4)
+        resp = self._preview([{"order_id": self.order_a, "qty": 4},
+                              {"order_id": self.order_b, "qty": 2},
+                              {"order_id": extra_c, "qty": 4},
+                              {"order_id": extra_d, "qty": 4}])
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(any("12" in e for e in resp.get_json()["errors"]))
+        # 重复选单
+        resp = self._preview([{"order_id": self.order_a, "qty": 1},
+                              {"order_id": self.order_a, "qty": 1}])
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(any("重复" in e for e in resp.get_json()["errors"]))
+        # 超单张待排
+        resp = self._preview([{"order_id": self.order_b, "qty": 3}])
+        self.assertEqual(resp.status_code, 400)
+        self.assertTrue(any("超出余量" in e for e in resp.get_json()["errors"]))
+        # 原料参数非法
+        resp = self._preview([{"order_id": self.order_a, "qty": 1}],
+                             stock_len="abc", count=0, kerf=-1)
+        self.assertEqual(resp.status_code, 400)
+        # 未选任何件
+        resp = self._preview([])
+        self.assertEqual(resp.status_code, 400)
+
+    def test_shortage_preview(self):
+        # 坯长 3002 + 锯缝 4 = 3006；3 件需 2 根，只给 1 根 -> 缺料。
+        resp = self._preview([{"order_id": self.order_a, "qty": 3}], count=1)
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertFalse(data["ok"])
+        self.assertIn("缺料", data["reason"])
+        self.assertEqual(data["detail"]["needed_stocks"], 2)
+
+    def test_confirm_idempotent_conflict_and_pages(self):
+        a, b = self.order_a, self.order_b
+
+        # 试算：A×2 + B×1，坯长 3002、锯缝 4 -> 每件 3006，6100 原料 2 根刚好。
+        prev = self._preview([{"order_id": a, "qty": 2}, {"order_id": b, "qty": 1}])
+        self.assertEqual(prev.status_code, 200, prev.get_data(as_text=True))
+        plan = prev.get_json()["plan"]
+        self.assertEqual(plan["stocks_used"], 2)
+        self.assertEqual(plan["total_pieces"], 3)
+        # 逐根：单号、坯长、剩余长度齐全
+        for stock in plan["stocks"]:
+            self.assertIn("remainder_mm", stock)
+            for piece in stock["pieces"]:
+                self.assertEqual(piece["blank_len_mm"], 3002)
+        token = prev.get_json()["token"]
+
+        # 工长确认 -> 入账并扣减待排
+        conf = self.client.post("/api/cutting/confirm",
+                                json={"token": token, "confirmer": "赵工长"})
+        self.assertEqual(conf.status_code, 200)
+        self.assertTrue(conf.get_json()["confirmed"])
+        batch_id = conf.get_json()["batch_id"]
+        self.assertEqual(self._pending(a), 2)
+        self.assertEqual(self._pending(b), 1)
+
+        # 同一方案重复确认 -> 只记一批，不重复扣减
+        again = self.client.post("/api/cutting/confirm",
+                                 json={"token": token, "confirmer": "赵工长"})
+        self.assertEqual(again.status_code, 200)
+        self.assertTrue(again.get_json()["idempotent"])
+        self.assertEqual(again.get_json()["batch_id"], batch_id)
+        self.assertEqual(self._pending(a), 2)
+
+        # 另两批试算（此时余量尚够）：P2 要 A×2+B×1，P3 要 A×2
+        p2 = self._preview([{"order_id": a, "qty": 2},
+                            {"order_id": b, "qty": 1}]).get_json()["token"]
+        p3 = self._preview([{"order_id": a, "qty": 2}]).get_json()["token"]
+
+        # P2 先确认 -> A、B 待排清零
+        conf2 = self.client.post("/api/cutting/confirm", json={"token": p2})
+        self.assertEqual(conf2.status_code, 200)
+        self.assertEqual((self._pending(a), self._pending(b)), (0, 0))
+
+        # P3 再确认 -> 余量不足，整批退回并列出单号与待排件数
+        order_no_a = self.client.get(f"/api/orders/{a}").get_json()["order"]["order_no"]
+        conf3 = self.client.post("/api/cutting/confirm", json={"token": p3})
+        self.assertEqual(conf3.status_code, 409)
+        body = conf3.get_json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["shortages"],
+                         [{"order_no": order_no_a, "pending": 0, "requested": 2}])
+        # 整批退回：没有多入账批次
+        batches = self.client.get("/api/cutting/batches").get_json()["batches"]
+        self.assertEqual(len(batches), 2)
+
+        # 页面：选单页 / 批次列表 / 批次详情（逐根排法）
+        self.assertEqual(self.client.get("/cutting").status_code, 200)
+        lst = self.client.get("/cutting/batches").get_data(as_text=True)
+        self.assertIn("PL-", lst)
+        detail = self.client.get(f"/cutting/batches/{batch_id}")
+        self.assertEqual(detail.status_code, 200)
+        text = detail.get_data(as_text=True)
+        self.assertIn("逐根排法", text)
+        self.assertIn("剩余长度", text)
+        self.assertIn("坯长 3002", text)
+
+        # 模拟重启：同一库文件新建应用实例，已确认排料表仍可查
+        app2 = create_app(db_path=self.db, seed=False)
+        client2 = app2.test_client()
+        batches2 = client2.get("/api/cutting/batches").get_json()["batches"]
+        self.assertEqual(len(batches2), 2)
+        d2 = client2.get(f"/api/cutting/batches/{batch_id}").get_json()
+        self.assertEqual(d2["batch"]["id"], batch_id)
+        self.assertEqual(len(d2["stocks"]), 2)
+
+    def test_html_form_flow(self):
+        # 表单链路：选单页 -> 试算页 -> 确认 -> 302 到排料表
+        page = self.client.get("/cutting").get_data(as_text=True)
+        self.assertIn(f"qty_{self.order_a}", page)
+        resp = self.client.post("/cutting/preview", data={
+            f"qty_{self.order_a}": "2",
+            "stock_len_mm": "6100", "stock_count": "1", "kerf_mm": "4",
+        })
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("排料方案", html)
+        token = html.split('name="token" value="')[1].split('"')[0]
+        conf = self.client.post("/cutting/confirm", data={
+            "token": token, "confirmer": "钱工长"}, follow_redirects=False)
+        self.assertEqual(conf.status_code, 302)
+        self.assertIn("/cutting/batches/", conf.headers["Location"])
+        self.assertEqual(self._pending(self.order_a), 2)
+
+    def test_html_form_conflict_page(self):
+        # 表单确认时余量不足 -> 409 页面列出单号与待排件数
+        p1 = self._preview([{"order_id": self.order_a, "qty": 4}]).get_json()["token"]
+        p2 = self._preview([{"order_id": self.order_a, "qty": 4}]).get_json()["token"]
+        self.client.post("/api/cutting/confirm", json={"token": p1})
+        resp = self.client.post("/cutting/confirm",
+                                data={"token": p2, "confirmer": ""})
+        self.assertEqual(resp.status_code, 409)
+        text = resp.get_data(as_text=True)
+        self.assertIn("整批退回", text)
+        self.assertIn("待排件数", text)
 
 
 if __name__ == "__main__":

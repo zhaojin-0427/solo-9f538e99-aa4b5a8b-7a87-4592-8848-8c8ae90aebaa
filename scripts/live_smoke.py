@@ -208,6 +208,83 @@ def main() -> int:
           status == 422 and statuses == {"SMK-U": "unbounded", "SMK-W": "too_wide"},
           f"status={status} {statuses}")
 
+    # ---- 合批下料：试算 -> 缺料 -> 确认 -> 幂等 -> 冲突整批退回 ----
+    # 前文领用单 order_id：SMK-1 快照 [2998,3002] -> 坯长 3002，qty 2 待排 2。
+    status, _, raw = request("POST", "/api/cutting/preview", json_body={
+        "items": [{"order_id": order_id, "qty": 1}],
+        "stock_len_mm": 4000, "stock_count": 1, "kerf_mm": 3})
+    prev1 = j(raw)
+    check("合批试算成功且 1 根可切（余 995）",
+          status == 200 and prev1.get("ok") and prev1["plan"]["stocks_used"] == 1
+          and prev1["plan"]["stocks"][0]["remainder_mm"] == 995.0
+          and prev1["plan"]["stocks"][0]["pieces"][0]["blank_len_mm"] == 3002,
+          raw[:240])
+    token1 = prev1["token"]
+
+    status, _, raw = request("POST", "/api/cutting/preview", json_body={
+        "items": [{"order_id": order_id, "qty": 2}],
+        "stock_len_mm": 4000, "stock_count": 1, "kerf_mm": 3})
+    lack = j(raw)
+    check("根数不足提示缺料",
+          status == 200 and lack.get("ok") is False and "缺料" in lack.get("reason", "")
+          and lack["detail"]["needed_stocks"] == 2, raw[:240])
+
+    status, _, raw = request("POST", "/api/cutting/preview", json_body={
+        "items": [{"order_id": order_id, "qty": 2}],
+        "stock_len_mm": 4000, "stock_count": 2, "kerf_mm": 3})
+    prev2 = j(raw)
+    check("两件试算需 2 根", prev2.get("ok") and prev2["plan"]["stocks_used"] == 2,
+          raw[:240])
+    token2 = prev2["token"]
+
+    status, _, raw = request("POST", "/api/cutting/confirm",
+                             json_body={"token": token2, "confirmer": "冒烟工长"})
+    conf = j(raw)
+    check("工长确认入账", status == 200 and conf.get("ok") and conf.get("confirmed")
+          and not conf.get("idempotent"), raw[:240])
+    batch_id = conf["batch_id"]
+
+    status, _, raw = request("POST", "/api/cutting/confirm",
+                             json_body={"token": token2, "confirmer": "冒烟工长"})
+    again = j(raw)
+    check("同一方案重复确认只记一批",
+          status == 200 and again.get("idempotent") and again["batch_id"] == batch_id,
+          raw[:240])
+
+    status, _, raw = request("GET", f"/api/orders/{order_id}")
+    check("确认后待排件数已扣减（2-2=0）",
+          j(raw)["order"]["scheduled_qty"] == 2, raw[:240])
+
+    status, _, raw = request("POST", "/api/cutting/confirm", json_body={"token": token1})
+    conf1 = j(raw)
+    check("另一批先确认致余量不足 -> 409 整批退回并列出单号与待排",
+          status == 409 and conf1.get("ok") is False
+          and conf1["shortages"][0]["pending"] == 0
+          and conf1["shortages"][0]["requested"] == 1
+          and "LY-" in conf1["shortages"][0]["order_no"], raw[:240])
+
+    status, _, raw = request("GET", "/api/cutting/batches")
+    batches = j(raw)["batches"]
+    check("排料批列表含新批次与演示批次",
+          status == 200 and any(b["id"] == batch_id for b in batches)
+          and any(b["batch_no"] == "PL-20261201-001" for b in batches), raw[:240])
+
+    status, _, raw = request("GET", f"/api/cutting/batches/{batch_id}")
+    bd = j(raw)
+    check("排料批详情：逐根单号/坯长/剩余长度齐全",
+          status == 200 and len(bd["stocks"]) == 2
+          and bd["stocks"][0]["pieces"][0]["blank_len_mm"] == 3002
+          and bd["stocks"][0]["remainder_mm"] == 995.0
+          and bd["items"][0]["qty"] == 2, raw[:260])
+
+    status, _, page = request("GET", "/cutting")
+    check("合批选单页可打开", status == 200 and "本批件数" in page, f"status={status}")
+    status, _, page = request("GET", f"/cutting/batches/{batch_id}")
+    check("排料表详情页可打开且含逐根排法",
+          status == 200 and "逐根排法" in page and "剩余长度" in page, f"status={status}")
+    status, _, page = request("GET", "/orders")
+    check("领用单页显示待排件数列", status == 200 and "待排" in page, f"status={status}")
+
     print(f"\n{CHECKS - len(FAILS)}/{CHECKS} 项冒烟检查通过")
     if FAILS:
         print("失败项:", ", ".join(FAILS))

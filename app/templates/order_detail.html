@@ -23,6 +23,7 @@
 
     <dl class="detail-list">
       <div><dt>领用数量</dt><dd>{{ order.qty }} 件</dd></div>
+      <div><dt>已排 / 待排</dt><dd>{{ order.scheduled_qty }} 件 / <strong>{{ order.qty - order.scheduled_qty }} 件</strong></dd></div>
       <div><dt>领用人 / 木工</dt><dd>{{ order.maker or '—' }}</dd></div>
       <div><dt>来源核尺单版本</dt><dd>v{{ order.version_no }}{% if order.sheet_id is not none %}（核尺单 #{{ order.sheet_id }}）{% endif %}</dd></div>
       <div><dt>开具时间</dt><dd>{{ order.created_at }}</dd></div>
@@ -33,6 +34,7 @@
       <a class="btn btn-primary" href="{{ url_for('web.wood_board', board_no=order.board_no) }}">查看板号现行区间与换版历史</a>
       <a class="btn btn-ghost" href="{{ url_for('web.orders') }}">返回领用单列表</a>
       <a class="btn btn-success" href="{{ url_for('web.order_new', board_no=order.board_no) }}">按当前区间再开一单</a>
+      <a class="btn btn-amber" href="{{ url_for('web.cutting') }}">去合批下料</a>
     </div>
   </section>
 

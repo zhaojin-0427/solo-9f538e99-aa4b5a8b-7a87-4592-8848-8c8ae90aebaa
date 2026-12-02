@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "macros.html" import mm %}
+{% block title %}排料批 {{ batch.batch_no }}{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="{{ url_for('web.cutting_batches') }}">已确认排料表</a> / <span>{{ batch.batch_no }}</span></p>
+
+<section class="card">
+  <div class="card-head">
+    <h1>排料批 {{ batch.batch_no }}</h1>
+    <span class="badge badge-ok">已确认入账 · 重启后可查</span>
+  </div>
+  <dl class="detail-list">
+    <div><dt>原料长度</dt><dd>{{ mm(batch.stock_len_mm) }} mm</dd></div>
+    <div><dt>锯缝</dt><dd>{{ mm(batch.kerf_mm) }} mm（每切一件扣一道）</dd></div>
+    <div><dt>用料根数</dt><dd><strong>{{ batch.stocks_used }}</strong> 根（当时可用 {{ batch.stock_count }} 根）</dd></div>
+    <div><dt>本批总件数</dt><dd>{{ batch.total_pieces }} 件</dd></div>
+    <div><dt>确认工长</dt><dd>{{ batch.confirmer or '—' }}</dd></div>
+    <div><dt>入账时间</dt><dd>{{ batch.created_at }}</dd></div>
+  </dl>
+</section>
+
+<section class="card table-wrap">
+  <h2>逐根排法</h2>
+  <table class="grid">
+    <thead>
+      <tr><th>根次</th><th>要切的单号与坯长</th><th>已用 (mm)</th><th>剩余长度 (mm)</th></tr>
+    </thead>
+    <tbody>
+    {% for s in stocks %}
+      <tr>
+        <td class="mono"><strong>第 {{ s.stock.stock_seq }} 根</strong></td>
+        <td>
+          <div class="piece-lines">
+          {% for p in s.pieces %}
+            <span class="piece-chip mono">{{ p.order_no }} · 坯长 {{ p.blank_len_mm }} mm</span>
+          {% endfor %}
+          </div>
+        </td>
+        <td class="interval">{{ mm(s.stock.used_mm) }}</td>
+        <td class="interval"><strong>{{ mm(s.stock.remainder_mm) }}</strong></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card table-wrap">
+  <h2>各单待排扣减明细</h2>
+  <table class="grid">
+    <thead>
+      <tr><th>领用单号</th><th>坯长 (mm)</th><th>本批扣减件数</th><th></th></tr>
+    </thead>
+    <tbody>
+    {% for it in items %}
+      <tr>
+        <td class="mono">{{ it.order_no }}</td>
+        <td class="mono">{{ it.blank_len_mm }}</td>
+        <td>{{ it.qty }} 件</td>
+        <td><a class="btn btn-sm btn-ghost" href="{{ url_for('web.order_detail', order_id=it.order_id) }}">领用单详情</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="form-actions">
+    <a class="btn btn-ghost" href="{{ url_for('web.cutting_batches') }}">返回排料表列表</a>
+    <a class="btn btn-primary" href="{{ url_for('web.cutting') }}">再排一批</a>
+  </div>
+</section>
+{% endblock %}

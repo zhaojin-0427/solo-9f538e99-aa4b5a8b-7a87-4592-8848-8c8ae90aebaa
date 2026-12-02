@@ -5,9 +5,13 @@
 <div class="page-head">
   <div>
     <h1>领用单 <span class="title-sub">只按木工所见的当前合格区间开单</span></h1>
-    <p class="lead">每张领用单都固化开单时的区间快照；板号后续换版，原单尺寸仍按快照查询。</p>
+    <p class="lead">每张领用单都固化开单时的区间快照；板号后续换版，原单尺寸仍按快照查询。
+      「待排」为尚未合批下料的件数，可在合批下料页选单合并排料。</p>
   </div>
-  <a class="btn btn-success btn-lg" href="{{ url_for('web.order_new') }}">＋ 新开领用单</a>
+  <div class="actions-cell">
+    <a class="btn btn-primary btn-lg" href="{{ url_for('web.cutting') }}">合批下料</a>
+    <a class="btn btn-success btn-lg" href="{{ url_for('web.order_new') }}">＋ 新开领用单</a>
+  </div>
 </div>
 
 <form class="search-bar card" method="get" action="{{ url_for('web.orders') }}">
@@ -20,7 +24,7 @@
   <table class="grid">
     <thead>
       <tr>
-        <th>领用单号</th><th>板号</th><th>数量</th><th>领用人</th>
+        <th>领用单号</th><th>板号</th><th>数量</th><th>已排</th><th>待排</th><th>领用人</th>
         <th>开单时原尺寸快照 (mm)</th><th>宽度</th><th>来源版本</th><th>开具时间</th><th></th>
       </tr>
     </thead>
@@ -30,6 +34,8 @@
         <td class="mono"><a class="link" href="{{ url_for('web.order_detail', order_id=o.id) }}">{{ o.order_no }}</a></td>
         <td class="board-no"><a class="link" href="{{ url_for('web.wood_board', board_no=o.board_no) }}">{{ o.board_no }}</a></td>
         <td>{{ o.qty }}</td>
+        <td>{{ o.scheduled_qty }}</td>
+        <td>{% set pend = o.qty - o.scheduled_qty %}<span class="badge {{ 'badge-amber' if pend > 0 else 'badge-muted' }}">{{ pend }} 件</span></td>
         <td>{{ o.maker or '—' }}</td>
         <td class="interval-cell"><strong class="interval">{{ mm(o.snapshot_low_mm) }} ~ {{ mm(o.snapshot_high_mm) }}</strong></td>
         <td>{{ mm(o.snapshot_width_mm) }}</td>
@@ -38,7 +44,7 @@
         <td><a class="btn btn-sm btn-ghost" href="{{ url_for('web.order_detail', order_id=o.id) }}">详情 / 原尺寸</a></td>
       </tr>
     {% else %}
-      <tr><td colspan="9" class="empty-row">没有领用单。<a href="{{ url_for('web.order_new') }}">立即开单</a></td></tr>
+      <tr><td colspan="11" class="empty-row">没有领用单。<a href="{{ url_for('web.order_new') }}">立即开单</a></td></tr>
     {% endfor %}
     </tbody>
   </table>

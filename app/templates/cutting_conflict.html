@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}余量不足 · 整批退回{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="{{ url_for('web.cutting') }}">合批下料</a> / <span>整批退回</span></p>
+
+<section class="card">
+  <h1>余量不足，本批整批退回</h1>
+  <div class="banner banner-danger">
+    确认时另一批已先入账扣减，以下领用单的<strong>待排件数</strong>已不够本批要切的数量，
+    本批<strong>未入账、未扣减任何件数</strong>。请按最新待排件数重新试算。
+  </div>
+  <div class="table-wrap">
+    <table class="grid">
+      <thead>
+        <tr><th>余量不足的领用单号</th><th>本批要切</th><th>当前待排件数</th></tr>
+      </thead>
+      <tbody>
+      {% for s in shortages %}
+        <tr class="row-conflict">
+          <td class="mono"><strong>{{ s.order_no }}</strong></td>
+          <td>{{ s.requested }} 件</td>
+          <td><span class="badge badge-danger">{{ s.pending }} 件</span></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{{ url_for('web.cutting') }}">返回重新试算</a>
+    <a class="btn btn-ghost" href="{{ url_for('web.cutting_batches') }}">查看已确认排料表</a>
+  </div>
+</section>
+{% endblock %}
